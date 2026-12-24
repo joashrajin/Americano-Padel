@@ -1,4 +1,5 @@
-# Tournament links (/<id>) load the app shell, which reads the id from the URL.
-# One segment only, so it never shadows the /api/* routes; real files such as
-# /og-image.png are served as themselves.
+# Poll links (/p/<id>) and tournament links (/<id>) load the app shell, which
+# reads the id from the URL. Specific segments stay clear of /api/* routes, and
+# real files such as /og-image.png are served as themselves.
+/p/:id  /index.html    200
 /:id    /index.html    200
