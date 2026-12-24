@@ -6,6 +6,7 @@ import {
   CURRENCIES,
   ICON_X,
   esc,
+  jsArg,
   showToast,
   copyText,
   shareOrCopy,
@@ -30,7 +31,6 @@ export function renderBillSection({
   venue,
   shareUrl,
   pendingPreview = null, // optional { courts: 2, playerCount: 7 }
-  onSaveCall, // JS expression string for save trigger is handled via billActions[context]
 }) {
   const hasBill = bill && bill.enabled;
   const cur = (bill && bill.currency) || 'R';
@@ -93,7 +93,7 @@ export function renderBillSection({
       '<span class="field-label">Currency</span>' +
       '<div class="segmented">' +
       CURRENCIES.map(c =>
-        '<button type="button" class="seg seg-sm" aria-pressed="' + (cur === c) + '" onclick="window.billActions.setCurrency(\'' + context + '\',\'' + esc(c) + '\')">' + esc(c) + '</button>'
+        '<button type="button" class="seg seg-sm" aria-pressed="' + (cur === c) + '" onclick="window.billActions.setCurrency(\'' + context + '\',' + jsArg(c) + ')">' + esc(c) + '</button>'
       ).join('') +
       '<input class="input input-sm" style="height:36px;width:64px" maxlength="5" aria-label="Custom currency" placeholder="ZAR" value="' + esc(CURRENCIES.includes(cur) ? '' : cur) + '" onchange="if(this.value.trim())window.billActions.setCurrency(\'' + context + '\',this.value.trim())">' +
       '</div></div>' +
@@ -207,7 +207,7 @@ export function renderBillSection({
             ? selectable.map(p => {
                 const checked = d.players.includes(p);
                 return '<label class="player-cb"><input type="checkbox"' + (checked ? ' checked' : '') +
-                  ' onchange="window.billActions.toggleExtraPlayer(\'' + esc(p).replace(/'/g, '&#39;') + '\',this.checked)">' + esc(p) + '</label>';
+                  ' onchange="window.billActions.toggleExtraPlayer(' + jsArg(p) + ',this.checked)">' + esc(p) + '</label>';
               }).join('')
             : '<p class="hint" style="margin-top:0">No players yet — add players first.</p>') +
           '</div>';
@@ -247,7 +247,7 @@ export function renderBillSection({
   } else {
     html += '<ul class="bill-player-list">';
     summary.playerRows.forEach(r => {
-      const safeName = esc(r.name).replace(/'/g, '&#39;');
+      const nameArg = jsArg(r.name);
       const parts = [];
       if (r.isBillable) parts.push('Court ' + fmtMoney(r.courtShare, cur));
       if (r.sharedExtraShare > 0.005) parts.push('Shared +' + fmtMoney(r.sharedExtraShare, cur));
@@ -274,24 +274,23 @@ export function renderBillSection({
       if (isAdmin) {
         const nextPaid = r.status === 'paid' ? 'unpaid' : 'paid';
         html += '<button type="button" class="btn btn-sm ' + (r.status === 'paid' ? 'btn-secondary' : 'btn-ok') +
-          '" onclick="window.billActions.setPaymentStatus(\'' + context + '\',\'' + safeName + '\',\'' + nextPaid + '\')">' +
+          '" onclick="window.billActions.setPaymentStatus(\'' + context + '\',' + nameArg + ',\'' + nextPaid + '\')">' +
           (r.status === 'paid' ? 'Undo' : 'Mark paid') + '</button>' +
-          '<button type="button" class="btn btn-text danger" style="font-size:12px;height:32px" onclick="window.billActions.setChargeOverride(\'' + context + '\',\'' + safeName + '\',' + (r.isDropoutCharge ? 'null' : 'false') + ')">' +
+          '<button type="button" class="btn btn-text danger" style="font-size:12px;height:32px" onclick="window.billActions.setChargeOverride(\'' + context + '\',' + nameArg + ',' + (r.isDropoutCharge ? 'null' : 'false') + ')">' +
           (r.isDropoutCharge ? 'Drop' : 'Exempt') + '</button>';
       } else if (r.status === 'unpaid' && r.owed > 0) {
-        html += '<button type="button" class="btn btn-secondary btn-sm" onclick="window.billActions.claimPaid(\'' + context + '\',\'' + safeName + '\')">I’ve paid</button>';
+        html += '<button type="button" class="btn btn-secondary btn-sm" onclick="window.billActions.claimPaid(\'' + context + '\',' + nameArg + ')">I’ve paid</button>';
       }
       html += '</div></li>';
     });
 
     // Show exempted confirmed players so admin can re-include them
     summary.exemptPlayers.forEach(name => {
-      const safeName = esc(name).replace(/'/g, '&#39;');
       html += '<li class="bill-player-row is-exempt">' +
         '<div class="bill-player-info"><p class="bill-player-name">' + esc(name) + '</p>' +
         '<p class="bill-player-break">Exempt from bill</p></div>' +
         (isAdmin
-          ? '<button type="button" class="btn btn-secondary btn-sm" onclick="window.billActions.setChargeOverride(\'' + context + '\',\'' + safeName + '\',null)">Include</button>'
+          ? '<button type="button" class="btn btn-secondary btn-sm" onclick="window.billActions.setChargeOverride(\'' + context + '\',' + jsArg(name) + ',null)">Include</button>'
           : '') +
         '</li>';
     });
@@ -305,10 +304,9 @@ export function renderBillSection({
     );
     if (extrasCandidates.length > 0) {
       html += '<div class="chip-block"><p class="chip-label">Charge a late dropout / guest</p><div class="chip-row">' +
-        extrasCandidates.map(p => {
-          const safeName = esc(p).replace(/'/g, '&#39;');
-          return '<button type="button" class="chip" onclick="window.billActions.setChargeOverride(\'' + context + '\',\'' + safeName + '\',true)">+ ' + esc(p) + '</button>';
-        }).join('') +
+        extrasCandidates.map(p =>
+          '<button type="button" class="chip" onclick="window.billActions.setChargeOverride(\'' + context + '\',' + jsArg(p) + ',true)">+ ' + esc(p) + '</button>'
+        ).join('') +
         '</div></div>';
     }
   }

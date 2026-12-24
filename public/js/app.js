@@ -2,8 +2,8 @@
 
 import { state, render, resetTournamentFields, isUserEditingInput } from './core.js';
 import { billActions } from './bill.js';
-import { pollActions, loadPollFromServer } from './poll.js';
-import { tActions, loadTournamentFromServer } from './tournament.js';
+import { pollActions, loadPollFromServer, hasPendingPollSave } from './poll.js';
+import { tActions, loadTournamentFromServer, hasPendingTournamentSave } from './tournament.js';
 
 function parseRoute() {
   const path = window.location.pathname.replace(/^\/+|\/+$/g, '');
@@ -76,12 +76,12 @@ window.billActions = billActions;
 window.pollActions = pollActions;
 window.tActions = tActions;
 
-// Background live auto-refresh (paused when tab is hidden or user is typing)
+// Background live auto-refresh (paused when tab is hidden, typing, editing extras, or saving)
 setInterval(() => {
-  if (document.hidden || isUserEditingInput()) return;
-  if (state.screen === 'tournament' && state.tournamentId && state.isViewer && !state.isArchived) {
+  if (document.hidden || isUserEditingInput() || state.showAddExtra) return;
+  if (state.screen === 'tournament' && state.tournamentId && state.isViewer && !state.isArchived && !hasPendingTournamentSave()) {
     loadTournamentFromServer(state.tournamentId, null, true);
-  } else if (state.screen === 'pollView' && state.pollIdCurrent) {
+  } else if (state.screen === 'pollView' && state.pollIdCurrent && !hasPendingPollSave()) {
     loadPollFromServer(state.pollIdCurrent, null, true);
   }
 }, 12000);

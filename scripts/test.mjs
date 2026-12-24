@@ -532,6 +532,12 @@ test('POST /api/poll/:id handles concurrent RSVPs, in_at rules, duplicates, and 
   }), { params: { id }, env })).json();
   assert.equal(claimPaid.payments['Player 2'], 'paid');
 
+  // Unknown player claimPaid -> 400
+  const badPollClaim = await pollIdRoute.POST(makeReq('https://test/api/poll/' + id, 'POST', {
+    action: 'claimPaid', playerName: 'Stranger',
+  }), { params: { id }, env });
+  assert.equal(badPollClaim.status, 400);
+
   // Co-admin cannot rotate code; creator can
   const badRotate = await pollIdRoute.PUT(makeReq('https://test/api/poll/' + id, 'PUT', {
     editToken: adminCode, rotateAdminCode: true,
@@ -597,12 +603,25 @@ test('Tournament supports bill, pollId, concurrent scorePatch, playerRename, and
   assert.equal(renamed.bill.extras[0].paidBy, 'Alice');
   assert.deepEqual(renamed.bill.extras[0].players, ['Alice']);
 
+  // Case-insensitive duplicate rename -> 409
+  const dupRename = await tournamentIdRoute.PUT(makeReq('https://test/api/tournament/' + id, 'PUT', {
+    editToken,
+    playerRename: { oldName: 'B', newName: 'alice' },
+  }), { params: { id }, env });
+  assert.equal(dupRename.status, 409);
+
   // Public viewer claimPaid
   const claimRes = await tournamentIdRoute.POST(makeReq('https://test/api/tournament/' + id, 'POST', {
     action: 'claimPaid', playerName: 'B',
   }), { params: { id }, env });
   assert.equal(claimRes.status, 200);
   assert.equal((await claimRes.json()).payments.B, 'claimed');
+
+  // Unknown player claimPaid -> 400
+  const badTourneyClaim = await tournamentIdRoute.POST(makeReq('https://test/api/tournament/' + id, 'POST', {
+    action: 'claimPaid', playerName: 'Stranger',
+  }), { params: { id }, env });
+  assert.equal(badTourneyClaim.status, 400);
 });
 
 test('GET /api/cleanup removes expired tournaments, expired polls, and orphaned poll_responses', async () => {

@@ -20,6 +20,7 @@ import {
   POINT_PRESETS,
   ICON_X,
   esc,
+  jsArg,
   showToast,
   copyText,
   shareOrCopy,
@@ -251,10 +252,9 @@ function renderSetup(app) {
     '<p class="field-error" id="newPlayerError" role="alert"></p>' +
     (recentPlayers.length
       ? '<div class="chip-block"><p class="chip-label">Quick add regulars</p><div class="chip-row">' +
-        recentPlayers.slice(0, 12).map(p => {
-          const safe = esc(p).replace(/'/g, '&#39;');
-          return '<button type="button" class="chip" onclick="window.tActions.quickAddPlayer(\'' + safe + '\')">+ ' + esc(p) + '</button>';
-        }).join('') +
+        recentPlayers.slice(0, 12).map(p =>
+          '<button type="button" class="chip" onclick="window.tActions.quickAddPlayer(' + jsArg(p) + ')">+ ' + esc(p) + '</button>'
+        ).join('') +
         '</div></div>'
       : '') +
     '</section>' +
@@ -345,18 +345,18 @@ function renderHistory(app) {
   if (polls.length) {
     html += '<h2 class="history-section-title">Session polls (' + polls.length + ')</h2><ul class="history-list">';
     polls.forEach(p => {
-      const safeId = esc(p.id).replace(/'/g, '&#39;');
+      const idArg = jsArg(p.id);
       html += '<li class="history-card">' +
         '<div class="history-head"><div>' +
         '<p class="history-title">' + esc(p.title) + '</p>' +
         '<p class="history-date">' + esc(p.locationSummary || '') + (p.dateTime ? ' · ' + esc(formatSessionDate(p.dateTime)) : '') + '</p>' +
         '</div>' +
-        '<button type="button" class="icon-btn" aria-label="Remove poll from history" onclick="window.tActions.deletePollHistory(\'' + safeId + '\')">' + ICON_X + '</button>' +
+        '<button type="button" class="icon-btn" aria-label="Remove poll from history" onclick="window.tActions.deletePollHistory(' + idArg + ')">' + ICON_X + '</button>' +
         '</div>' +
         '<p class="history-meta">' + (p.inCount || 0) + ' player' + ((p.inCount || 0) === 1 ? '' : 's') + ' in</p>' +
         '<div class="history-actions">' +
-        '<button type="button" class="btn btn-primary" onclick="window.pollActions.openPoll(\'' + safeId + '\')">Open poll</button>' +
-        (p.tournamentId ? '<button type="button" class="btn btn-secondary" onclick="window.appActions.openTournament(\'' + esc(p.tournamentId) + '\')">Live scores</button>' : '') +
+        '<button type="button" class="btn btn-primary" onclick="window.pollActions.openPoll(' + idArg + ')">Open poll</button>' +
+        (p.tournamentId ? '<button type="button" class="btn btn-secondary" onclick="window.appActions.openTournament(' + jsArg(p.tournamentId) + ')">Live scores</button>' : '') +
         '</div></li>';
     });
     html += '</ul>';
@@ -374,19 +374,19 @@ function renderHistory(app) {
         ? '<p class="history-leader"><span class="pill">' + (info.isComplete ? 'Winner' : 'Leading') + '</span>' +
           esc(info.leaders.join(' & ')) + ' · ' + info.topPts + ' pts</p>'
         : '';
-      const safeKey = esc(entry.key).replace(/'/g, '&#39;');
+      const keyArg = jsArg(entry.key);
       html += '<li class="history-card">' +
         '<div class="history-head"><div>' +
         '<p class="history-title">' + esc(fmtName) + ' · ' + (entry.players || []).length + ' players' + (entry.venue ? ' · ' + esc(entry.venue) : '') + '</p>' +
         '<p class="history-date">' + esc(formatHistoryDate(entry.updatedAt || entry.createdAt)) + ' · ' + esc(statusText) + '</p>' +
         '</div>' +
-        '<button type="button" class="icon-btn" aria-label="Remove game from history" onclick="window.tActions.deleteHistoryEntry(\'' + safeKey + '\')">' + ICON_X + '</button>' +
+        '<button type="button" class="icon-btn" aria-label="Remove game from history" onclick="window.tActions.deleteHistoryEntry(' + keyArg + ')">' + ICON_X + '</button>' +
         '</div>' +
         '<p class="history-meta">' + esc((entry.players || []).join(', ')) + '</p>' +
         leaderHtml +
         '<div class="history-actions">' +
-        '<button type="button" class="btn btn-primary" onclick="window.tActions.openHistoryGame(\'' + safeKey + '\')">Open</button>' +
-        '<button type="button" class="btn btn-secondary" onclick="window.tActions.playAgainFromHistory(\'' + safeKey + '\')">Play again</button>' +
+        '<button type="button" class="btn btn-primary" onclick="window.tActions.openHistoryGame(' + keyArg + ')">Open</button>' +
+        '<button type="button" class="btn btn-secondary" onclick="window.tActions.playAgainFromHistory(' + keyArg + ')">Play again</button>' +
         '</div></li>';
     });
     html += '</ul>';
@@ -656,9 +656,16 @@ async function putTournament(payload, { mergeServer = false } = {}) {
   }
 }
 
+let lastTournamentFingerprint = '';
+
+export function hasPendingTournamentSave() {
+  return !!(saveTimer || billSaveTimer);
+}
+
 function saveFullTournamentDebounced() {
   if (saveTimer) clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
+    saveTimer = null;
     putTournament({ scores: state.scores, rounds: state.rounds });
   }, 500);
 }
@@ -666,6 +673,7 @@ function saveFullTournamentDebounced() {
 function saveBillDebounced() {
   if (billSaveTimer) clearTimeout(billSaveTimer);
   billSaveTimer = setTimeout(() => {
+    billSaveTimer = null;
     putTournament({ bill: state.bill });
   }, 400);
 }
@@ -704,6 +712,7 @@ registerBillContext('tournament', {
 });
 
 export async function loadTournamentFromServer(id, linkCode = null, silent = false) {
+  if (silent && hasPendingTournamentSave()) return;
   if (!silent) {
     state.screen = 'tournament';
     state.tournamentId = id;
@@ -714,6 +723,10 @@ export async function loadTournamentFromServer(id, linkCode = null, silent = fal
     const res = await fetch('/api/tournament?id=' + id);
     if (!res.ok) throw new Error('not found');
     const data = await res.json();
+    if (silent && hasPendingTournamentSave()) return;
+    const fp = JSON.stringify(data);
+    if (silent && state.tournamentId === id && fp === lastTournamentFingerprint) return;
+    lastTournamentFingerprint = fp;
     const prevActiveRound = state.tournamentId === id ? state.activeRound : 0;
     state.players = data.players;
     state.courts = data.courts;
@@ -969,7 +982,11 @@ export const tActions = {
         { scorePatch: { roundIdx, matchIdx, team1: s.team1, team2: s.team2 } },
         { mergeServer: true }
       );
-      render(document.activeElement && document.activeElement.getAttribute && document.activeElement.getAttribute('data-key'));
+      const activeEl = document.activeElement;
+      const typingScore = activeEl && activeEl.classList && activeEl.classList.contains('score');
+      if (!typingScore) {
+        render(activeEl && activeEl.getAttribute && activeEl.getAttribute('data-key'));
+      }
     }
   },
   async clearRound(idx) {

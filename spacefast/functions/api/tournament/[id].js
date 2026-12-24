@@ -45,6 +45,14 @@ export async function POST(request, { params, env }) {
     return jsonError('Bill splitting is not enabled', 400);
   }
 
+  const knownOnBill =
+    data.players.includes(playerName) ||
+    data.bill.chargedOverrides?.[playerName] === true ||
+    (Array.isArray(data.bill.extras) && data.bill.extras.some(ex => Array.isArray(ex.players) && ex.players.includes(playerName)));
+  if (!knownOnBill) {
+    return jsonError('Player not in tournament', 400);
+  }
+
   if (data.bill.payments[playerName] !== 'paid') {
     data.bill.payments[playerName] = 'claimed';
     await saveTournament(env.DB, id, data);
@@ -177,7 +185,7 @@ export async function PUT(request, { params, env }) {
     if (!isValidPlayerName(newName)) {
       return jsonError('Invalid player name', 400);
     }
-    if (newName !== oldName && data.players.includes(newName)) {
+    if (data.players.some((p, i) => i !== idx && p.toLowerCase() === newName.toLowerCase())) {
       return jsonError('Player name already exists', 409);
     }
     if (newName !== oldName) {

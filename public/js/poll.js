@@ -13,6 +13,7 @@ import {
   POINT_PRESETS,
   ICON_X,
   esc,
+  jsArg,
   showToast,
   copyText,
   shareOrCopy,
@@ -20,7 +21,6 @@ import {
   renderAppTabs,
   registerRenderer,
   formatSessionDate,
-  formatHistoryDate,
   getOrCreateVoterToken,
   loadBillPrefs,
   saveBillPrefs,
@@ -345,7 +345,7 @@ function renderPollView(app) {
         (isAdmin
           ? (isSelected
             ? '<button type="button" class="btn btn-text" style="height:28px;font-size:13px" onclick="window.pollActions.lockVenue(null)">Reopen vote</button>'
-            : '<button type="button" class="btn btn-secondary btn-sm" style="height:30px;font-size:13px" onclick="window.pollActions.lockVenue(\'' + esc(v.id) + '\')">Lock venue</button>')
+            : '<button type="button" class="btn btn-secondary btn-sm" style="height:30px;font-size:13px" onclick="window.pollActions.lockVenue(' + jsArg(v.id) + ')">Lock venue</button>')
           : '') +
         '</div></li>';
     });
@@ -376,7 +376,7 @@ function renderPollView(app) {
         const checked = draft.venueVotes.includes(loc.id);
         return '<label class="venue-vote-opt">' +
           '<span style="display:flex;align-items:center;gap:10px">' +
-          '<input type="checkbox"' + (checked ? ' checked' : '') + ' onchange="window.pollActions.toggleRsvpVenue(\'' + esc(loc.id) + '\',this.checked)">' +
+          '<input type="checkbox"' + (checked ? ' checked' : '') + ' onchange="window.pollActions.toggleRsvpVenue(' + jsArg(loc.id) + ',this.checked)">' +
           '<strong>' + esc(loc.name) + '</strong></span>' +
           (loc.courtCost != null && loc.courtCost > 0 ? '<span class="muted" style="font-size:14px">' + esc(fmtMoney(loc.courtCost, cur)) + '/court</span>' : '') +
           '</label>';
@@ -398,7 +398,7 @@ function renderPollView(app) {
       '<p class="roster-group-title"><span>' + esc(label) + ' (' + items.length + ')</span>' + badgeHtml + '</p>' +
       '<ul class="roster-list">' +
       items.map((r, i) => {
-        const safeToken = esc(r.voterToken).replace(/'/g, '&#39;');
+        const tokenArg = jsArg(r.voterToken);
         const votesLabel = (ps.locationMode === 'poll' && r.venueVotes && r.venueVotes.length)
           ? r.venueVotes.map(vid => (poll.locations.find(l => l.id === vid) || {}).name).filter(Boolean).join(', ')
           : '';
@@ -410,9 +410,9 @@ function renderPollView(app) {
           '</div></div>' +
           (isAdmin && allowStatusChange
             ? '<div class="roster-actions">' +
-              (r.status !== 'in' ? '<button type="button" class="btn btn-secondary btn-sm" style="height:30px;padding:0 8px;font-size:12px" onclick="window.pollActions.moveVoter(\'' + safeToken + '\',\'in\')">In</button>' : '') +
-              (r.status === 'in' ? '<button type="button" class="btn btn-secondary btn-sm" style="height:30px;padding:0 8px;font-size:12px" onclick="window.pollActions.moveVoter(\'' + safeToken + '\',\'out\')">Out</button>' : '') +
-              '<button type="button" class="icon-btn" style="width:30px;height:30px" aria-label="Remove ' + esc(r.name) + '" onclick="window.pollActions.removeVoter(\'' + safeToken + '\')">' + ICON_X + '</button>' +
+              (r.status !== 'in' ? '<button type="button" class="btn btn-secondary btn-sm" style="height:30px;padding:0 8px;font-size:12px" onclick="window.pollActions.moveVoter(' + tokenArg + ',\'in\')">In</button>' : '') +
+              (r.status === 'in' ? '<button type="button" class="btn btn-secondary btn-sm" style="height:30px;padding:0 8px;font-size:12px" onclick="window.pollActions.moveVoter(' + tokenArg + ',\'out\')">Out</button>' : '') +
+              '<button type="button" class="icon-btn" style="width:30px;height:30px" aria-label="Remove ' + esc(r.name) + '" onclick="window.pollActions.removeVoter(' + tokenArg + ')">' + ICON_X + '</button>' +
               '</div>'
             : '') +
           '</li>';
@@ -510,9 +510,18 @@ registerRenderer('pollView', renderPollView);
 
 // --- Register bill context for polls ---
 let pollBillSaveTimer = null;
+let lastPollFingerprint = '';
+
+export function hasPendingPollSave() {
+  return !!pollBillSaveTimer;
+}
+
 function savePollBillDebounced() {
   if (pollBillSaveTimer) clearTimeout(pollBillSaveTimer);
-  pollBillSaveTimer = setTimeout(() => savePollAdmin({ bill: state.poll.bill }), 400);
+  pollBillSaveTimer = setTimeout(() => {
+    pollBillSaveTimer = null;
+    if (state.poll) savePollAdmin({ bill: state.poll.bill });
+  }, 400);
 }
 
 registerBillContext('poll', {
@@ -535,6 +544,7 @@ registerBillContext('poll', {
       if (!res.ok) { showToast('Could not update payment'); return; }
       const d = await res.json();
       if (state.poll.bill) state.poll.bill.payments = d.payments;
+      lastPollFingerprint = JSON.stringify({ poll: state.poll, responses: state.pollResponses });
       showToast('Marked as paid — organiser will confirm');
       render();
     } catch {
@@ -581,6 +591,7 @@ async function savePollAdmin(patch) {
       state.pollAdminCode = data.adminCode;
       localStorage.setItem('americano_poll_admin_' + state.pollIdCurrent, data.adminCode);
     }
+    lastPollFingerprint = JSON.stringify({ poll: state.poll, responses: state.pollResponses });
     savePollToHistory(state.poll, state.pollResponses);
     render();
     return true;
@@ -591,6 +602,7 @@ async function savePollAdmin(patch) {
 }
 
 export async function loadPollFromServer(id, linkCode = null, silent = false) {
+  if (silent && hasPendingPollSave()) return;
   if (!silent) {
     state.screen = 'pollView';
     state.pollIdCurrent = id;
@@ -601,9 +613,14 @@ export async function loadPollFromServer(id, linkCode = null, silent = false) {
     const res = await fetch('/api/poll/' + id);
     if (!res.ok) throw new Error('not found');
     const data = await res.json();
+    if (silent && hasPendingPollSave()) return;
     const { responses, ...poll } = data;
+    const cleanResponses = Array.isArray(responses) ? responses : [];
+    const fp = JSON.stringify({ poll, responses: cleanResponses });
+    if (silent && state.pollIdCurrent === id && fp === lastPollFingerprint) return;
+    lastPollFingerprint = fp;
     state.poll = poll;
-    state.pollResponses = Array.isArray(responses) ? responses : [];
+    state.pollResponses = cleanResponses;
     state.pollIdCurrent = id;
     state.screen = 'pollView';
     const storedToken = localStorage.getItem('americano_poll_token_' + id);
@@ -751,7 +768,7 @@ export const pollActions = {
       currency: f.currency || 'R',
       courtCost: initialCost,
       totalCost: initialCost,
-      bookedBy: creatorName || '',
+      bookedBy: (f.creatorRsvp && creatorName) ? creatorName : '',
     });
 
     try {
@@ -880,13 +897,18 @@ export const pollActions = {
     const name = (state.pollManualName || '').trim();
     const err = playerNameError(name, state.pollResponses.map(r => r.name));
     if (err) { showToast(err); return; }
+    const prevName = state.pollManualName;
+    state.pollManualName = '';
     const ok = await savePollAdmin({
       addManualResponse: { name, status: state.pollManualStatus || 'in' },
     });
     if (ok) {
-      state.pollManualName = '';
       rememberPlayers([name]);
       showToast(name + ' added');
+      const input = document.getElementById('manualPlayerInput');
+      if (input) input.focus();
+    } else {
+      state.pollManualName = prevName;
       render();
     }
   },
@@ -911,6 +933,11 @@ export const pollActions = {
       : generateRounds(players, courts);
     const scores = rounds.map(r => r.matches.map(() => ({ team1: '', team2: '' })));
     const venue = ps.activeLocation ? ps.activeLocation.name : '';
+    const handoffBill = poll.bill
+      ? (poll.bill.enabled && poll.bill.courtsOverride == null && ps.effectiveCourts !== courts
+        ? { ...poll.bill, courtsOverride: ps.effectiveCourts }
+        : poll.bill)
+      : null;
 
     try {
       const res = await fetch('/api/tournament', {
@@ -926,7 +953,7 @@ export const pollActions = {
           targetRounds,
           pollId: poll.id,
           venue,
-          bill: poll.bill || null,
+          bill: handoffBill,
         }),
       });
       const data = await res.json();

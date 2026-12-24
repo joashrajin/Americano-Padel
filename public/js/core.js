@@ -324,6 +324,12 @@ export function escAttr(str) {
   return esc(str);
 }
 
+// Produces an HTML-escaped double-quoted JS string literal safe for inline handlers
+// even when input contains backslashes, apostrophes, quotes, or newlines.
+export function jsArg(str) {
+  return esc(JSON.stringify(String(str == null ? '' : str)));
+}
+
 let toastTimer = null;
 export function showToast(msg, ms = 2200) {
   const el = document.getElementById('toast');

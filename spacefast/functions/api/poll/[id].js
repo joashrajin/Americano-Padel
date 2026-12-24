@@ -69,6 +69,14 @@ export async function POST(request, { params, env }) {
     if (!data.bill || !data.bill.enabled) {
       return jsonError('Bill splitting is not enabled', 400);
     }
+    const responses = await loadPollResponses(env.DB, id);
+    const knownOnBill =
+      responses.some(r => r.name === rawName) ||
+      data.bill.chargedOverrides?.[rawName] === true ||
+      (Array.isArray(data.bill.extras) && data.bill.extras.some(ex => Array.isArray(ex.players) && ex.players.includes(rawName)));
+    if (!knownOnBill) {
+      return jsonError('Player not in poll', 400);
+    }
     const current = data.bill.payments[rawName];
     if (current === 'paid') {
       return json({ ok: true, payments: data.bill.payments });
