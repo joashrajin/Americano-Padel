@@ -1,9 +1,11 @@
 {
   "name": "americano-padel",
   "version": "1.0.0",
+  "type": "module",
   "private": true,
   "scripts": {
     "build": "node scripts/build-spacefast.mjs",
+    "test": "node scripts/test.mjs",
     "deploy": "npm run build && npx -y spacefast@latest publish dist/spacefast --api-url https://api.spacefast.com",
     "deploy:redirect": "npx wrangler pages deploy cloudflare-redirect --branch main"
   },

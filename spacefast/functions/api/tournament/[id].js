@@ -1,4 +1,5 @@
-// PUT /api/tournament/:id — update tournament scores
+// POST /api/tournament/:id — public viewer actions (claimPaid)
+// PUT /api/tournament/:id — update tournament scores, rounds, bill, or rename player
 
 import {
   generateId,
@@ -6,12 +7,59 @@ import {
   jsonError,
   readJsonBody,
   timingSafeEqual,
+  isValidPlayerName,
+  isValidScoreValue,
   validateRounds,
   validateScores,
+  validateBill,
+  normalizeBill,
   scoresMatchRounds,
+  renamePlayerInBill,
   loadTournament,
   saveTournament,
 } from '../../_shared.js';
+
+export async function POST(request, { params, env }) {
+  const id = params.id;
+  if (!id || !/^[a-z0-9]{4,10}$/.test(id)) {
+    return jsonError('Invalid tournament ID', 400);
+  }
+
+  const { body, error } = await readJsonBody(request);
+  if (error) return error;
+
+  if (body.action !== 'claimPaid') {
+    return jsonError('Unknown action', 400);
+  }
+
+  const playerName = typeof body.playerName === 'string' ? body.playerName.trim() : '';
+  if (!isValidPlayerName(playerName)) {
+    return jsonError('Invalid player name', 400);
+  }
+
+  const data = await loadTournament(env.DB, id);
+  if (!data) {
+    return jsonError('Tournament not found or expired', 404);
+  }
+  if (!data.bill || !data.bill.enabled) {
+    return jsonError('Bill splitting is not enabled', 400);
+  }
+
+  const knownOnBill =
+    data.players.includes(playerName) ||
+    data.bill.chargedOverrides?.[playerName] === true ||
+    (Array.isArray(data.bill.extras) && data.bill.extras.some(ex => Array.isArray(ex.players) && ex.players.includes(playerName)));
+  if (!knownOnBill) {
+    return jsonError('Player not in tournament', 400);
+  }
+
+  if (data.bill.payments[playerName] !== 'paid') {
+    data.bill.payments[playerName] = 'claimed';
+    await saveTournament(env.DB, id, data);
+  }
+
+  return json({ ok: true, payments: data.bill.payments });
+}
 
 export async function PUT(request, { params, env }) {
   const id = params.id;
@@ -24,7 +72,17 @@ export async function PUT(request, { params, env }) {
   const { body, error } = await readJsonBody(request);
   if (error) return error;
 
-  const { editToken, scores, rounds, rotateAdminCode, verifyOnly } = body;
+  const {
+    editToken,
+    scores,
+    rounds,
+    scorePatch,
+    clearRoundIdx,
+    bill,
+    playerRename,
+    rotateAdminCode,
+    verifyOnly,
+  } = body;
   if (!editToken || typeof editToken !== 'string') {
     return jsonError('Missing credential', 403);
   }
@@ -41,10 +99,7 @@ export async function PUT(request, { params, env }) {
     return jsonError('Unauthorized', 403);
   }
 
-  // verifyOnly: validate a credential without modifying data. Used by "join as
-  // admin" and by editors on page load to confirm access is still valid. The
-  // creator (and only the creator) also gets the current admin code back, so a
-  // second device stays in sync after a rotate. adminCode is null if none yet.
+  // verifyOnly: validate a credential without modifying data.
   if (verifyOnly) {
     return json({
       ok: true,
@@ -63,7 +118,7 @@ export async function PUT(request, { params, env }) {
     newAdminCode = data.adminCode;
   }
 
-  // Validate and update scores
+  // Validate and update full scores / rounds (kept for backward compatibility & bonus/mexicano rounds)
   if (scores !== undefined) {
     if (!validateScores(scores)) {
       return jsonError('Invalid scores structure', 400);
@@ -71,7 +126,6 @@ export async function PUT(request, { params, env }) {
     data.scores = scores;
   }
 
-  // Validate and update rounds (for bonus rounds)
   if (rounds !== undefined) {
     if (!validateRounds(rounds, data.players)) {
       return jsonError('Invalid rounds structure', 400);
@@ -79,13 +133,86 @@ export async function PUT(request, { params, env }) {
     data.rounds = rounds;
   }
 
-  // Checked on the result, since either half may be sent alone
   if ((scores !== undefined || rounds !== undefined) && !scoresMatchRounds(data.scores, data.rounds)) {
     return jsonError("Scores don't match rounds", 400);
   }
 
-  // Saving refreshes the 7-day expiry, like the old KV TTL
+  // Safe single-match score patch (prevents concurrent multi-court admins from overwriting each other)
+  if (scorePatch !== undefined) {
+    if (!scorePatch || typeof scorePatch !== 'object' || Array.isArray(scorePatch)) {
+      return jsonError('Invalid score patch', 400);
+    }
+    const { roundIdx, matchIdx, team1, team2 } = scorePatch;
+    if (!Number.isInteger(roundIdx) || roundIdx < 0 || roundIdx >= data.rounds.length) {
+      return jsonError('Invalid round index', 400);
+    }
+    if (!Number.isInteger(matchIdx) || matchIdx < 0 || matchIdx >= data.rounds[roundIdx].matches.length) {
+      return jsonError('Invalid match index', 400);
+    }
+    if (!isValidScoreValue(team1) || !isValidScoreValue(team2)) {
+      return jsonError('Invalid score value', 400);
+    }
+    data.scores[roundIdx][matchIdx] = { team1, team2 };
+  }
+
+  // Safe single-round clear
+  if (clearRoundIdx !== undefined) {
+    if (!Number.isInteger(clearRoundIdx) || clearRoundIdx < 0 || clearRoundIdx >= data.rounds.length) {
+      return jsonError('Invalid round index', 400);
+    }
+    data.scores[clearRoundIdx] = data.rounds[clearRoundIdx].matches.map(() => ({ team1: '', team2: '' }));
+  }
+
+  // Bill update
+  if (bill !== undefined) {
+    if (!validateBill(bill)) {
+      return jsonError('Invalid bill data', 400);
+    }
+    data.bill = normalizeBill(bill);
+  }
+
+  // Mid-tournament player rename / substitute
+  if (playerRename !== undefined) {
+    if (!playerRename || typeof playerRename !== 'object' || Array.isArray(playerRename)) {
+      return jsonError('Invalid player rename', 400);
+    }
+    const oldName = typeof playerRename.oldName === 'string' ? playerRename.oldName : '';
+    const newName = typeof playerRename.newName === 'string' ? playerRename.newName.trim() : '';
+    const idx = data.players.indexOf(oldName);
+    if (idx < 0) {
+      return jsonError('Player not found', 404);
+    }
+    if (!isValidPlayerName(newName)) {
+      return jsonError('Invalid player name', 400);
+    }
+    if (data.players.some((p, i) => i !== idx && p.toLowerCase() === newName.toLowerCase())) {
+      return jsonError('Player name already exists', 409);
+    }
+    if (newName !== oldName) {
+      data.players[idx] = newName;
+      data.rounds = data.rounds.map(r => ({
+        matches: r.matches.map(m => ({
+          team1: m.team1.map(p => p === oldName ? newName : p),
+          team2: m.team2.map(p => p === oldName ? newName : p),
+        })),
+        rest: r.rest.map(p => p === oldName ? newName : p),
+      }));
+      if (data.bill) {
+        data.bill = renamePlayerInBill(data.bill, oldName, newName);
+      }
+    }
+  }
+
+  // Saving refreshes the 7-day expiry
   await saveTournament(env.DB, id, data);
 
-  return json(newAdminCode ? { ok: true, adminCode: newAdminCode } : { ok: true });
+  const out = {
+    ok: true,
+    scores: data.scores,
+    rounds: data.rounds,
+    players: data.players,
+    bill: data.bill || null,
+  };
+  if (newAdminCode) out.adminCode = newAdminCode;
+  return json(out);
 }

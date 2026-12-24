@@ -8,10 +8,13 @@ import {
   jsonError,
   readJsonBody,
   isValidPlayerName,
+  isValidOptionalText,
   validateCourts,
   validatePointsPerMatch,
   validateRounds,
   validateScores,
+  validateBill,
+  normalizeBill,
   scoresMatchRounds,
   loadTournament,
   idInUse,
@@ -39,7 +42,7 @@ export async function POST(request, { env }) {
   const { body, error } = await readJsonBody(request);
   if (error) return error;
 
-  const { players, courts, pointsPerMatch, rounds, scores, format, targetRounds } = body;
+  const { players, courts, pointsPerMatch, rounds, scores, format, targetRounds, pollId, venue, bill } = body;
 
   // Validate required fields exist
   if (!Array.isArray(players) || !Array.isArray(rounds) || !Array.isArray(scores)) {
@@ -93,6 +96,31 @@ export async function POST(request, { env }) {
     return jsonError("Scores don't match rounds", 400);
   }
 
+  // Optional poll link, venue, and bill
+  let cleanPollId = null;
+  if (pollId !== undefined && pollId !== null && pollId !== '') {
+    if (typeof pollId !== 'string' || !/^[a-z0-9]{4,10}$/.test(pollId)) {
+      return jsonError('Invalid poll ID', 400);
+    }
+    cleanPollId = pollId;
+  }
+
+  let cleanVenue = '';
+  if (venue !== undefined && venue !== null && venue !== '') {
+    if (!isValidOptionalText(venue, 80)) {
+      return jsonError('Invalid venue', 400);
+    }
+    cleanVenue = venue.trim();
+  }
+
+  let cleanBill = null;
+  if (bill !== undefined) {
+    if (!validateBill(bill)) {
+      return jsonError('Invalid bill data', 400);
+    }
+    cleanBill = normalizeBill(bill);
+  }
+
   // Generate unique ID with collision check
   let id;
   for (let attempt = 0; attempt < 5; attempt++) {
@@ -107,7 +135,21 @@ export async function POST(request, { env }) {
   const adminCode = generateId(8);
   const createdAt = new Date().toISOString();
 
-  const data = { editToken, adminCode, players, courts, pointsPerMatch, rounds, scores, createdAt, format: fmt, targetRounds: mexRounds };
+  const data = {
+    editToken,
+    adminCode,
+    players,
+    courts,
+    pointsPerMatch,
+    rounds,
+    scores,
+    createdAt,
+    format: fmt,
+    targetRounds: mexRounds,
+    pollId: cleanPollId,
+    venue: cleanVenue,
+    bill: cleanBill,
+  };
 
   await insertTournament(env.DB, id, data);
 
