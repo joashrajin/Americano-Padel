@@ -1,9 +1,10 @@
 // App entry point: routing (/p/:id, /:id, /), background live refresh, and action bindings.
 
 import { state, render, resetTournamentFields, isUserEditingInput } from './core.js';
+import { parseScoreHash } from './logic.js';
 import { billActions } from './bill.js';
 import { pollActions, loadPollFromServer, hasPendingPollSave } from './poll.js';
-import { tActions, loadTournamentFromServer, hasPendingTournamentSave } from './tournament.js';
+import { tActions, loadTournamentFromServer, hasPendingTournamentSave, checkForPadelKinetics } from './tournament.js';
 
 function parseRoute() {
   const path = window.location.pathname.replace(/^\/+|\/+$/g, '');
@@ -104,6 +105,11 @@ window.addEventListener('popstate', () => {
   init();
 });
 
+// A result from PadelKinetics can arrive in a tab that already has the tournament open
+window.addEventListener('hashchange', () => {
+  if (parseScoreHash(window.location.hash)) init();
+});
+
 // Keep lastPath updated whenever pushState runs
 const origPushState = history.pushState.bind(history);
 history.pushState = function(...args) {
@@ -111,4 +117,5 @@ history.pushState = function(...args) {
   lastPath = window.location.pathname;
 };
 
+checkForPadelKinetics();
 init();

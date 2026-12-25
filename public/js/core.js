@@ -8,6 +8,7 @@ export const POLL_HISTORY_KEY = 'americano_poll_history_v1';
 export const RECENT_PLAYERS_KEY = 'americano_recent_players_v1';
 export const BILL_PREFS_KEY = 'americano_bill_prefs_v1';
 export const VOTER_TOKEN_KEY = 'americano_voter_token_v1';
+export const PADELKINETICS_KEY = 'americano_padelkinetics';
 export const MAX_HISTORY = 100;
 export const MAX_POLL_HISTORY = 50;
 export const MAX_RECENT_PLAYERS = 30;
@@ -141,6 +142,12 @@ export const state = {
   isCreator: false,
   isViewer: false,
   createdAt: null,
+  // Set once it's known that PadelKinetics is on this phone
+  hasPadelKinetics: false,
+  // A result from PadelKinetics that nobody has saved yet
+  incomingScore: null,
+  // Scores that didn't reach the server, by "<round>.<match>". They go along with the next one.
+  unsavedScores: new Map(),
   tournamentTab: 'matches', // 'matches' | 'costs'
   standingsSort: 'points', // 'points' | 'avg'
   showPasteDrawer: false,
@@ -202,6 +209,8 @@ export function resetTournamentFields() {
   state.isCreator = false;
   state.isViewer = false;
   state.createdAt = null;
+  state.incomingScore = null;
+  state.unsavedScores.clear();
   state.tournamentTab = 'matches';
   state.standingsSort = 'points';
   state.showPasteDrawer = false;

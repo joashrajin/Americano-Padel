@@ -275,6 +275,36 @@ export function addBonusRoundLogic(players, courts, existingRounds) {
   return { matches, rest };
 }
 
+// --- PadelKinetics (Android) scores a match point by point ---
+// Its AmericanoPadel.kt has the other half of both links, so they have to change together.
+
+export const PADELKINETICS_PACKAGE = 'com.htidev.padelkinetics';
+
+// Opens the app with one match. Chrome goes to fallbackUrl if the app is gone.
+export function scoreMatchLink({ tournamentId, roundIdx, matchIdx, points, match, fallbackUrl }) {
+  const names = [...match.team1, ...match.team2];
+  const query = [
+    ['t', tournamentId], ['r', roundIdx], ['m', matchIdx], ['p', points],
+    ['a', names[0]], ['b', names[1]], ['c', names[2]], ['d', names[3]],
+  ].map(([key, value]) => key + '=' + encodeURIComponent(value)).join('&');
+  return 'intent://score?' + query + '#Intent;scheme=padelkinetics;package=' + PADELKINETICS_PACKAGE +
+    ';S.browser_fallback_url=' + encodeURIComponent(fallbackUrl) + ';end';
+}
+
+// The app comes back to /<tournament>#score=<round>.<match>.<team1>-<team2>, counted from 0.
+export function parseScoreHash(hash) {
+  const m = /^#score=(\d{1,2})\.(\d)\.(\d{1,2})-(\d{1,2})$/.exec(hash || '');
+  return m ? { roundIdx: +m[1], matchIdx: +m[2], team1: +m[3], team2: +m[4] } : null;
+}
+
+// Anyone can write such a link, so a result has to fit the tournament. A match that
+// was stopped early has fewer points than the others, but it can't have more.
+export function resultFits(result, rounds, pointsPerMatch) {
+  const total = result.team1 + result.team2;
+  return !!rounds[result.roundIdx] && !!rounds[result.roundIdx].matches[result.matchIdx] &&
+    total > 0 && total <= pointsPerMatch;
+}
+
 export function computeStandings(players, rounds, scores, sortBy = 'points') {
   const map = Object.create(null);
   players.forEach(p => {
