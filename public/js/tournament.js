@@ -14,11 +14,16 @@ import {
   parsePlayerList,
   playerNameError,
   formatWhatsAppStandings,
+  scoreMatchLink,
+  parseScoreHash,
+  resultFits,
+  PADELKINETICS_PACKAGE,
 } from './logic.js';
 import {
   state,
   POINT_PRESETS,
   ICON_X,
+  PADELKINETICS_KEY,
   esc,
   jsArg,
   showToast,
@@ -27,6 +32,7 @@ import {
   render,
   renderAppTabs,
   registerRenderer,
+  isUserEditingInput,
   formatHistoryDate,
   formatSessionDate,
   loadHistory,
@@ -40,8 +46,9 @@ import {
 } from './core.js';
 import { renderBillSection, registerBillContext } from './bill.js';
 
-let saveTimer = null;
 let billSaveTimer = null;
+// What's being typed into a score field. Another save's answer can replace state.scores meanwhile.
+let typedScore = null;
 let timerInterval = null;
 
 function headerBase(s) {
@@ -120,6 +127,92 @@ export function saveCurrentToHistory(previousKey) {
     String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || ''))
   );
   writeHistory(list);
+}
+
+// --- PadelKinetics ---
+
+// "Score this match" is only of use on a phone that has the app. Chrome on Android can tell;
+// other browsers find out when the first result comes back.
+export async function checkForPadelKinetics() {
+  if (!/Android/i.test(navigator.userAgent)) return;
+  let isThere = false;
+  if (navigator.getInstalledRelatedApps) {
+    try {
+      const apps = await navigator.getInstalledRelatedApps();
+      isThere = apps.some(app => app.id === PADELKINETICS_PACKAGE);
+    } catch {}
+  } else {
+    try { isThere = localStorage.getItem(PADELKINETICS_KEY) === '1'; } catch {}
+  }
+  if (isThere === state.hasPadelKinetics) return;
+  state.hasPadelKinetics = isThere;
+  if (state.screen === 'tournament' && state.rounds.length && !isUserEditingInput()) render();
+}
+
+function renderScoreMatchLink(match, matchIdx) {
+  const canScore = state.hasPadelKinetics && !state.isViewer && !state.isArchived && state.tournamentId;
+  if (!canScore || isMatchScored(state.scores[state.activeRound][matchIdx])) return '';
+  const link = scoreMatchLink({
+    tournamentId: state.tournamentId,
+    roundIdx: state.activeRound,
+    matchIdx,
+    points: state.pointsPerMatch,
+    match,
+    fallbackUrl: shareLinkUrl(),
+  });
+  return '<a class="btn btn-text score-match" data-key="score-match-' + matchIdx + '" href="' + esc(link) + '"' +
+    ' aria-label="Score the match on court ' + (matchIdx + 1) + ' in PadelKinetics">Score this match</a>';
+}
+
+function renderIncomingScore() {
+  const result = state.incomingScore;
+  if (!result || !resultFits(result, state.rounds, state.pointsPerMatch)) return '';
+  const match = state.rounds[result.roundIdx].matches[result.matchIdx];
+  const old = state.scores[result.roundIdx][result.matchIdx];
+  const isNew = !isMatchScored(old);
+  const total = result.team1 + result.team2;
+  const line = (team, points) => esc(team[0]) + ' &amp; ' + esc(team[1]) + ' <strong>' + points + '</strong>';
+  const notes = [];
+  if (total < state.pointsPerMatch) notes.push('Only ' + total + ' of ' + state.pointsPerMatch + ' points were played.');
+  if (!isNew) notes.push('This replaces ' + old.team1 + '–' + old.team2 + '.');
+  if (state.isViewer) notes.push('Enter the admin code below to save it.');
+  return '<section class="status-banner is-court" style="margin:0 0 14px" aria-labelledby="incomingTitle">' +
+    '<h2 class="status-banner-title" id="incomingTitle">Result of round ' + (result.roundIdx + 1) + ', court ' + (result.matchIdx + 1) + '</h2>' +
+    '<p class="status-banner-body">' + line(match.team1, result.team1) + '<br>' + line(match.team2, result.team2) + '</p>' +
+    (notes.length ? '<p class="status-banner-body">' + notes.join(' ') + '</p>' : '') +
+    '<div class="status-banner-actions">' +
+    (state.isViewer ? '' : '<button type="button" class="btn btn-primary btn-sm" data-key="save-incoming" onclick="window.tActions.saveIncomingScore()">Save score</button>') +
+    '<button type="button" class="btn btn-secondary btn-sm" data-key="ignore-incoming" onclick="window.tActions.dismissIncomingScore()">Ignore</button>' +
+    '</div></section>';
+}
+
+// Called once the tournament is there to compare the result with. The address keeps the result
+// until it's saved or ignored, so that it isn't lost by reloading or without a connection.
+function takeIncomingScore() {
+  state.incomingScore = parseScoreHash(window.location.hash);
+  if (!state.incomingScore) return;
+  if (!resultFits(state.incomingScore, state.rounds, state.pointsPerMatch)) {
+    forgetIncomingScore();
+    showToast('That result doesn’t fit this tournament', 4000);
+    return;
+  }
+  try { localStorage.setItem(PADELKINETICS_KEY, '1'); } catch {}
+  checkForPadelKinetics();
+  const { roundIdx, matchIdx, team1, team2 } = state.incomingScore;
+  state.activeRound = roundIdx;
+  state.tournamentTab = 'matches';
+  const old = state.scores[roundIdx][matchIdx];
+  if (old.team1 === team1 && old.team2 === team2) {
+    forgetIncomingScore();
+    showToast('This score is already saved');
+  }
+}
+
+function forgetIncomingScore() {
+  state.incomingScore = null;
+  if (window.location.hash.startsWith('#score=')) {
+    history.replaceState(null, '', window.location.pathname);
+  }
 }
 
 // --- Round Timer ---
@@ -404,7 +497,7 @@ function renderTournament(app) {
   const billActive = state.bill && state.bill.enabled;
   const billSummary = billActive ? computeBill(state.bill, state.players, state.courts) : null;
 
-  let html = '';
+  let html = renderIncomingScore();
 
   if (state.isArchived) {
     html += '<div class="share-line"><div class="share-text">' +
@@ -486,7 +579,7 @@ function renderTournament(app) {
       const s = rs[mi];
       const scored = isMatchScored(s);
       html += '<div class="match" role="group" aria-label="Court ' + (mi + 1) + '">' +
-        '<p class="court-name">Court ' + (mi + 1) + '</p>' +
+        '<div class="match-head"><p class="court-name">Court ' + (mi + 1) + '</p>' + renderScoreMatchLink(m, mi) + '</div>' +
         teamRow(m.team1, s.team1, 'team1', mi, scored && s.team1 > s.team2) +
         teamRow(m.team2, s.team2, 'team2', mi, scored && s.team2 > s.team1) +
         '</div>';
@@ -623,11 +716,14 @@ function revokeLocalAdmin() {
   saveCurrentToHistory();
 }
 
-async function putTournament(payload, { mergeServer = false } = {}) {
-  if (!state.tournamentId || !state.editToken) return false;
+// Returns what the server has now, false if it refused, or null if it couldn't be reached
+async function putTournament(payload, { mergeServer = false, timeoutMs = 0, quiet = false } = {}) {
+  const id = state.tournamentId;
+  if (!id || !state.editToken) return false;
   try {
-    const res = await fetch('/api/tournament/' + state.tournamentId, {
+    const res = await fetch('/api/tournament/' + id, {
       method: 'PUT',
+      signal: timeoutMs && AbortSignal.timeout ? AbortSignal.timeout(timeoutMs) : undefined,
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ editToken: state.editToken, ...payload }),
     });
@@ -639,35 +735,91 @@ async function putTournament(payload, { mergeServer = false } = {}) {
     }
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
-      showToast(err.error || 'Save failed — check connection');
-      return false;
+      const isRefused = res.status < 500;
+      if (isRefused || !quiet) showToast(err.error || 'Save failed — check connection');
+      return isRefused ? false : null;
     }
     const data = await res.json();
-    if (mergeServer) {
+    if (mergeServer && state.tournamentId === id) {
       if (Array.isArray(data.scores)) state.scores = data.scores;
       if (Array.isArray(data.rounds)) state.rounds = data.rounds;
       if (Array.isArray(data.players)) state.players = data.players;
+      if (payload.scorePatch) {
+        const { roundIdx, matchIdx } = payload.scorePatch;
+        const key = roundIdx + '.' + matchIdx;
+        if (state.unsavedScores.get(key) === payload.scorePatch) state.unsavedScores.delete(key);
+      }
+      showUnsavedScores();
       saveCurrentToHistory();
     }
     return data;
   } catch {
-    showToast('Save failed — check connection');
-    return false;
+    if (!quiet) showToast('Save failed — check connection');
+    return null;
   }
 }
 
 let lastTournamentFingerprint = '';
 
 export function hasPendingTournamentSave() {
-  return !!(saveTimer || billSaveTimer);
+  return !!billSaveTimer;
 }
 
-function saveFullTournamentDebounced() {
-  if (saveTimer) clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    saveTimer = null;
-    putTournament({ scores: state.scores, rounds: state.rounds });
-  }, 500);
+// Saves one match, along with the ones that didn't get through before
+async function saveScore(patch) {
+  const unsaved = state.unsavedScores;
+  unsaved.set(patch.roundIdx + '.' + patch.matchIdx, patch);
+  for (const [key, waiting] of unsaved) {
+    const saved = await putTournament({ scorePatch: waiting }, { mergeServer: true });
+    if (saved === null) return; // no connection
+    if (unsaved.get(key) === waiting) unsaved.delete(key); // refused, so there's no use in trying again
+  }
+}
+
+function showUnsavedScores() {
+  for (const { roundIdx, matchIdx, team1, team2 } of state.unsavedScores.values()) {
+    if (state.scores[roundIdx] && state.scores[roundIdx][matchIdx]) {
+      state.scores[roundIdx][matchIdx] = { team1, team2 };
+    }
+  }
+}
+
+let isAddingRound = false;
+
+// makeRound() returns the new round, or nothing if there can't be one
+async function addRound(makeRound) {
+  if (isAddingRound) return;
+  isAddingRound = true;
+  const send = options => putTournament(
+    { scores: state.scores, rounds: state.rounds, merge: true },
+    { mergeServer: true, ...options }
+  );
+  const canSave = state.tournamentId && state.editToken;
+  try {
+    // Someone else may have saved scores, or added this round already. Without a connection
+    // it goes on with what's here.
+    const count = state.rounds.length;
+    if (canSave && await send({ timeoutMs: 4000, quiet: true }) === false) return;
+    if (state.rounds.length > count) {
+      state.activeRound = state.rounds.length - 1;
+      render();
+      showToast('Round ' + state.rounds.length + ' was already added');
+      return;
+    }
+    const round = makeRound();
+    if (!round) { render(); return; }
+    state.rounds.push(round);
+    state.scores.push(round.matches.map(() => ({ team1: '', team2: '' })));
+    state.activeRound = state.rounds.length - 1;
+    render();
+    saveCurrentToHistory();
+    if (canSave && await send()) {
+      state.activeRound = Math.min(state.activeRound, state.rounds.length - 1);
+      if (!isUserEditingInput()) render();
+    }
+  } finally {
+    isAddingRound = false;
+  }
 }
 
 function saveBillDebounced() {
@@ -714,6 +866,8 @@ registerBillContext('tournament', {
 export async function loadTournamentFromServer(id, linkCode = null, silent = false) {
   if (silent && hasPendingTournamentSave()) return;
   if (!silent) {
+    if (state.tournamentId !== id) state.unsavedScores.clear();
+    state.incomingScore = null;
     state.screen = 'tournament';
     state.tournamentId = id;
     const app = document.getElementById('app');
@@ -733,6 +887,7 @@ export async function loadTournamentFromServer(id, linkCode = null, silent = fal
     state.pointsPerMatch = data.pointsPerMatch;
     state.rounds = data.rounds;
     state.scores = data.scores;
+    showUnsavedScores();
     state.createdAt = data.createdAt;
     state.format = data.format || 'americano';
     state.targetRounds = state.format === 'mexicano' ? data.targetRounds : 8;
@@ -756,6 +911,7 @@ export async function loadTournamentFromServer(id, linkCode = null, silent = fal
     state.isCreator = localStorage.getItem('americano_role_' + id) === 'creator';
     rememberPlayers(data.players);
     saveCurrentToHistory();
+    if (!silent) takeIncomingScore();
     render();
 
     if (!silent) {
@@ -782,6 +938,7 @@ export async function loadTournamentFromServer(id, linkCode = null, silent = fal
 }
 
 function loadArchivedEntry(entry, archived) {
+  if (state.tournamentId !== (entry.tournamentId || null)) state.unsavedScores.clear();
   state.players = (entry.players || []).slice();
   state.courts = entry.courts || 2;
   state.pointsPerMatch = entry.pointsPerMatch || 24;
@@ -963,10 +1120,15 @@ export const tActions = {
   onScoreInput(roundIdx, matchIdx, team, value) {
     const num = value === '' ? '' : Math.max(0, parseInt(value, 10) || 0);
     state.scores[roundIdx][matchIdx][team] = num;
+    typedScore = { roundIdx, matchIdx, team, num };
   },
   async onScoreBlur(roundIdx, matchIdx, team, event) {
+    // Leaving a field without typing saves nothing: someone else may have changed that score since
+    const typed = typedScore;
+    typedScore = null;
+    if (!typed || typed.roundIdx !== roundIdx || typed.matchIdx !== matchIdx || typed.team !== team) return;
     const s = state.scores[roundIdx][matchIdx];
-    let val = s[team];
+    let val = typed.num;
     if (val === '') return;
     val = Math.max(0, Math.min(state.pointsPerMatch, val));
     s[team] = val;
@@ -978,10 +1140,7 @@ export const tActions = {
 
     // Send atomic single-match patch so concurrent admins on other courts never overwrite us!
     if (state.tournamentId && state.editToken) {
-      await putTournament(
-        { scorePatch: { roundIdx, matchIdx, team1: s.team1, team2: s.team2 } },
-        { mergeServer: true }
-      );
+      await saveScore({ roundIdx, matchIdx, team1: s.team1, team2: s.team2 });
       const activeEl = document.activeElement;
       const typingScore = activeEl && activeEl.classList && activeEl.classList.contains('score');
       if (!typingScore) {
@@ -989,7 +1148,24 @@ export const tActions = {
       }
     }
   },
+  async saveIncomingScore() {
+    const result = state.incomingScore;
+    if (!result) return;
+    // Until it's really saved the result stays on the screen, for another try
+    const saved = await putTournament({ scorePatch: result }, { mergeServer: true });
+    if (!saved) return;
+    state.unsavedScores.delete(result.roundIdx + '.' + result.matchIdx);
+    showUnsavedScores();
+    forgetIncomingScore();
+    showToast('Score saved');
+    render();
+  },
+  dismissIncomingScore() {
+    forgetIncomingScore();
+    render();
+  },
   async clearRound(idx) {
+    state.rounds[idx].matches.forEach((_, matchIdx) => state.unsavedScores.delete(idx + '.' + matchIdx));
     state.scores[idx] = state.rounds[idx].matches.map(() => ({ team1: '', team2: '' }));
     render();
     saveCurrentToHistory();
@@ -999,26 +1175,18 @@ export const tActions = {
     }
   },
   addBonusRound() {
-    const round = addBonusRoundLogic(state.players, state.courts, state.rounds);
-    if (!round) { showToast('No more pairings available!'); return; }
-    state.rounds.push(round);
-    state.scores.push(round.matches.map(() => ({ team1: '', team2: '' })));
-    state.activeRound = state.rounds.length - 1;
-    render();
-    saveCurrentToHistory();
-    saveFullTournamentDebounced();
+    return addRound(() => {
+      const round = addBonusRoundLogic(state.players, state.courts, state.rounds);
+      if (!round) showToast('No more pairings available!');
+      return round;
+    });
   },
   generateNextRound() {
-    if (state.rounds.length >= state.targetRounds) return;
-    const last = state.scores[state.scores.length - 1];
-    if (!last || !isRoundScored(last)) { showToast('Enter all scores first'); return; }
-    const round = generateMexicanoRoundLogic(state.players, state.courts, state.rounds, state.scores);
-    state.rounds.push(round);
-    state.scores.push(round.matches.map(() => ({ team1: '', team2: '' })));
-    state.activeRound = state.rounds.length - 1;
-    render();
-    saveCurrentToHistory();
-    saveFullTournamentDebounced();
+    return addRound(() => {
+      if (state.rounds.length >= state.targetRounds) return null;
+      if (!isRoundScored(state.scores[state.scores.length - 1])) { showToast('Enter all scores first'); return null; }
+      return generateMexicanoRoundLogic(state.players, state.courts, state.rounds, state.scores);
+    });
   },
   async renamePlayer() {
     const oldName = state.renameOld || state.players[0];

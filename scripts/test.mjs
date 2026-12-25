@@ -14,6 +14,9 @@ import {
   computeBill,
   formatWhatsAppBill,
   formatWhatsAppStandings,
+  scoreMatchLink,
+  parseScoreHash,
+  resultFits,
 } from '../public/js/logic.js';
 
 import * as pollRoute from '../spacefast/functions/api/poll.js';
@@ -36,10 +39,11 @@ function createMockDb() {
     }
 
     // Tournaments
-    if (q.startsWith('SELECT payload FROM tournaments WHERE id = ? AND expires_at > ?')) {
+    if (q.startsWith('SELECT payload FROM tournaments WHERE id = ? AND expires_at > ?') ||
+        q.startsWith('SELECT payload, expires_at FROM tournaments WHERE id = ? AND expires_at > ?')) {
       const [id, now] = args;
       const row = tournaments.get(id);
-      return { results: row && row.expires_at > now ? [{ payload: row.payload }] : [] };
+      return { results: row && row.expires_at > now ? [{ payload: row.payload, expires_at: row.expires_at }] : [] };
     }
     if (q.startsWith('SELECT id FROM tournaments WHERE id = ?')) {
       const [id] = args;
@@ -50,9 +54,9 @@ function createMockDb() {
       tournaments.set(id, { id, payload, expires_at });
       return { results: [] };
     }
-    if (q.startsWith('UPDATE tournaments SET payload = ?, expires_at = ? WHERE id = ?')) {
-      const [payload, expires_at, id] = args;
-      if (tournaments.has(id)) {
+    if (q.startsWith('UPDATE tournaments SET payload = ?, expires_at = ? WHERE id = ? AND expires_at = ?')) {
+      const [payload, expires_at, id, readExpiry] = args;
+      if (tournaments.get(id)?.expires_at === readExpiry) {
         tournaments.set(id, { id, payload, expires_at });
       }
       return { results: [] };
@@ -390,6 +394,40 @@ test('computeBill handles pricing modes, shared/individual extras, rounding, dro
   assert.ok(standingsText.includes('🥇 A'));
 });
 
+test('scoreMatchLink opens PadelKinetics with exactly this match', () => {
+  const match = { team1: ['Ana & Co', 'Zoë=1'], team2: ['C;D#E', '100% Dan'] };
+  const link = scoreMatchLink({
+    tournamentId: 'abc123', roundIdx: 2, matchIdx: 1, points: 24, match, fallbackUrl: 'https://x.test/abc123',
+  });
+  // Chrome splits at the first "#Intent;" and then at every ";"
+  const [address, intent] = link.split('#Intent;');
+  const url = new URL(address.replace('intent:', 'https:'));
+  assert.equal(url.host, 'score');
+  assert.deepEqual(Object.fromEntries(url.searchParams), {
+    t: 'abc123', r: '2', m: '1', p: '24', a: 'Ana & Co', b: 'Zoë=1', c: 'C;D#E', d: '100% Dan',
+  });
+  assert.deepEqual(intent.split(';'), [
+    'scheme=padelkinetics', 'package=com.htidev.padelkinetics',
+    'S.browser_fallback_url=https%3A%2F%2Fx.test%2Fabc123', 'end',
+  ]);
+});
+
+test('parseScoreHash only takes a complete result, and resultFits checks it against the tournament', () => {
+  assert.deepEqual(parseScoreHash('#score=2.1.9-15'), { roundIdx: 2, matchIdx: 1, team1: 9, team2: 15 });
+  for (const hash of ['', undefined, '#score=', '#score=2.1.9', '#score=2.1.9-15&x=1', '#score=2.1.-9-15',
+    '#score=2.1.9-150', '#score=a.1.9-15', '#code=abc123', '#x#score=2.1.9-15']) {
+    assert.equal(parseScoreHash(hash), null, String(hash));
+  }
+  const rounds = [{ matches: [{}, {}] }];
+  const fits = (roundIdx, matchIdx, team1, team2) => resultFits({ roundIdx, matchIdx, team1, team2 }, rounds, 24);
+  assert.equal(fits(0, 1, 9, 15), true);
+  assert.equal(fits(0, 0, 10, 8), true); // stopped early
+  assert.equal(fits(0, 0, 13, 12), false);
+  assert.equal(fits(0, 0, 0, 0), false);
+  assert.equal(fits(1, 0, 9, 15), false);
+  assert.equal(fits(0, 2, 9, 15), false);
+});
+
 // ============================================================
 // 2. API INTEGRATION TESTS (spacefast/functions/api/*.js)
 // ============================================================
@@ -622,6 +660,149 @@ test('Tournament supports bill, pollId, concurrent scorePatch, playerRename, and
     action: 'claimPaid', playerName: 'Stranger',
   }), { params: { id }, env });
   assert.equal(badTourneyClaim.status, 400);
+});
+
+async function createTournament(env, matchesPerRound = 2) {
+  const players = Array.from({ length: matchesPerRound * 4 }, (_, i) => 'P' + (i + 1));
+  const matches = Array.from({ length: matchesPerRound }, (_, c) => {
+    const p = players.slice(c * 4, c * 4 + 4);
+    return { team1: [p[0], p[1]], team2: [p[2], p[3]] };
+  });
+  const rounds = [{ matches, rest: [] }, { matches: matches.slice().reverse(), rest: [] }];
+  const res = await tournamentRoute.POST(makeReq('https://test/api/tournament', 'POST', {
+    players, courts: matchesPerRound, pointsPerMatch: 24, format: 'americano', rounds, scores: emptyScores(rounds),
+  }), { env });
+  assert.equal(res.status, 201);
+  const { id, editToken, adminCode } = await res.json();
+  return {
+    id, editToken, adminCode, rounds,
+    put: body => tournamentIdRoute.PUT(
+      makeReq('https://test/api/tournament/' + id, 'PUT', { editToken, ...body }), { params: { id }, env }
+    ),
+    get: async () => (await tournamentRoute.GET(makeReq('https://test/api/tournament?id=' + id), { env })).json(),
+  };
+}
+
+const emptyScores = rounds => rounds.map(r => r.matches.map(() => ({ team1: '', team2: '' })));
+
+// Everyone reads before anyone writes, which is the worst that can happen
+function readTogether(db, count) {
+  let waiting = [];
+  return {
+    ...db,
+    prepare(sql) {
+      const statement = db.prepare(sql);
+      if (!sql.startsWith('SELECT payload, expires_at')) return statement;
+      const all = statement.all.bind(statement);
+      statement.all = async () => {
+        const result = await all();
+        if (count > 0) {
+          count--;
+          await new Promise(resolve => {
+            waiting.push(resolve);
+            if (count === 0) { waiting.forEach(go => go()); waiting = []; }
+          });
+        }
+        return result;
+      };
+      return statement;
+    },
+  };
+}
+
+test('Saves at the same moment all go through, whatever they change', async () => {
+  const db = createMockDb();
+  const { id, get, put } = await createTournament({ DB: db }, 4);
+  const editToken = JSON.parse(db._tables.tournaments.get(id).payload).editToken;
+  const bill = {
+    enabled: true, currency: 'R', pricingMode: 'perCourt', courtCost: 500, totalCost: 500, perCourtCosts: [],
+    courtsOverride: null, rounding: 0, paymentNote: '', bookedBy: '', extras: [], chargedOverrides: {}, payments: {},
+  };
+  assert.equal((await put({ bill })).status, 200);
+
+  const env = { DB: readTogether(db, 8) };
+  const send = (method, body) => tournamentIdRoute[method](
+    makeReq('https://test/api/tournament/' + id, method, body), { params: { id }, env }
+  );
+  const results = await Promise.all([
+    ...[0, 1, 2, 3].map(matchIdx =>
+      send('PUT', { editToken, scorePatch: { roundIdx: 0, matchIdx, team1: 10 + matchIdx, team2: 14 - matchIdx } })),
+    send('PUT', { editToken, scorePatch: { roundIdx: 1, matchIdx: 2, team1: 24, team2: 0 } }),
+    send('PUT', { editToken, playerRename: { oldName: 'P1', newName: 'Pat' } }),
+    send('POST', { action: 'claimPaid', playerName: 'P2' }),
+    send('POST', { action: 'claimPaid', playerName: 'P3' }),
+  ]);
+  assert.deepEqual(results.map(r => r.status), Array(8).fill(200));
+
+  const saved = await get();
+  assert.deepEqual(saved.scores[0], [0, 1, 2, 3].map(i => ({ team1: 10 + i, team2: 14 - i })));
+  assert.deepEqual(saved.scores[1][2], { team1: 24, team2: 0 });
+  assert.equal(saved.players[0], 'Pat');
+  assert.deepEqual(saved.bill.payments, { P2: 'claimed', P3: 'claimed' });
+
+  // None of the bookkeeping is for the public
+  assert.equal(saved.recentSaves, undefined);
+  assert.equal(saved.editToken, undefined);
+  assert.equal(saved.adminCode, undefined);
+});
+
+test('Adding a round leaves the scores other people saved alone', async () => {
+  const { rounds, put, get } = await createTournament({ DB: createMockDb() });
+  const stale = emptyScores(rounds);
+  const cleared = { team1: 20, team2: 4 };
+  stale[1][1] = cleared; // this page doesn't know yet that the round was cleared
+  await put({ scorePatch: { roundIdx: 0, matchIdx: 1, team1: 11, team2: 13 } });
+
+  const round = { matches: rounds[0].matches, rest: [] };
+  const offlineScore = { team1: 5, team2: 19 };
+  const added = await put({
+    merge: true,
+    rounds: [...rounds, round],
+    scores: [...stale, [offlineScore, { team1: '', team2: '' }]],
+  });
+  assert.equal(added.status, 200);
+  const body = await added.json();
+  assert.deepEqual(body.scores[0][1], { team1: 11, team2: 13 });
+  assert.deepEqual(body.scores[1][1], { team1: '', team2: '' });
+  assert.equal(body.rounds.length, 3);
+  assert.deepEqual(body.scores[2][0], offlineScore);
+
+  // Someone else adds a different third round a moment later: there's still only one
+  const other = { matches: rounds[1].matches, rest: [] };
+  const second = await (await put({ merge: true, rounds: [...rounds, other], scores: [...stale, emptyScores([other])[0]] })).json();
+  assert.deepEqual(second.rounds, body.rounds);
+  assert.deepEqual(second.scores, body.scores);
+
+  // Bad input changes nothing
+  assert.equal((await put({ merge: true, rounds: [...rounds, round] })).status, 400);
+  assert.equal((await put({ merge: true, rounds: [...rounds, round], scores: stale })).status, 400);
+  assert.equal((await put({ merge: true, rounds: [{ matches: [], rest: ['Nobody'] }], scores: [[]] })).status, 409);
+  assert.deepEqual((await get()).scores, body.scores);
+
+  // Pages that were opened before the update still send everything
+  const old = await (await put({ rounds, scores: stale })).json();
+  assert.equal(old.rounds.length, 2);
+  assert.deepEqual(old.scores[1][1], cleared);
+});
+
+test('A save that finds the tournament gone or stays too busy says so', async () => {
+  const db = createMockDb();
+  const { id, editToken, put } = await createTournament({ DB: db });
+  const patch = { editToken, scorePatch: { roundIdx: 0, matchIdx: 0, team1: 1, team2: 23 } };
+  const busy = {
+    ...db,
+    prepare(sql) {
+      // Another save is always just ahead
+      if (sql.startsWith('UPDATE tournaments')) db._tables.tournaments.get(id).expires_at++;
+      return db.prepare(sql);
+    },
+  };
+  const res = await tournamentIdRoute.PUT(
+    makeReq('https://test/api/tournament/' + id, 'PUT', patch), { params: { id }, env: { DB: busy } }
+  );
+  assert.equal(res.status, 503);
+  db._tables.tournaments.delete(id);
+  assert.equal((await put({ scorePatch: patch.scorePatch })).status, 404);
 });
 
 test('GET /api/cleanup removes expired tournaments, expired polls, and orphaned poll_responses', async () => {

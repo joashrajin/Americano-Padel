@@ -34,7 +34,7 @@ export async function GET(request, { env }) {
   }
 
   // Strip the edit token and shared admin code before sending to client
-  const { editToken, adminCode, ...publicData } = data;
+  const { editToken, adminCode, recentSaves, ...publicData } = data;
   return json(publicData);
 }
 

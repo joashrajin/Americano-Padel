@@ -379,12 +379,46 @@ export async function insertTournament(db, id, data) {
     .run();
 }
 
-export async function saveTournament(db, id, data) {
+// Changes a tournament without losing what someone else saves at the same moment.
+//
+// change(data) edits the data, or returns a Response to stop without saving. A save only goes
+// through if the tournament is still as it was read. expires_at shows that, since it goes up with
+// every save. Otherwise the change is made again to what's there by then, so change() can run more
+// than once. The ids of the last saves are kept with the tournament: once this save's id is
+// among them it's certain that it went through.
+export async function changeTournament(db, id, change) {
   await ensureSchema(db);
-  await db
-    .prepare('UPDATE tournaments SET payload = ?, expires_at = ? WHERE id = ?')
-    .bind(JSON.stringify(data), Date.now() + TTL_MS, id)
-    .run();
+  const saveId = generateId(12);
+  for (let attempt = 0; attempt < 12; attempt++) {
+    if (attempt > 1) await new Promise(resolve => setTimeout(resolve, Math.random() * 40 * attempt));
+    const { results } = await db
+      .prepare('SELECT payload, expires_at FROM tournaments WHERE id = ? AND expires_at > ?')
+      .bind(id, Date.now())
+      .all();
+    if (!results.length) return { response: jsonError('Tournament not found or expired', 404) };
+
+    const data = JSON.parse(results[0].payload);
+    const recentSaves = data.recentSaves || [];
+    if (recentSaves.includes(saveId)) return { data };
+
+    const response = change(data);
+    if (response) return { response };
+
+    data.recentSaves = [...recentSaves, saveId].slice(-20);
+    const readExpiry = Number(results[0].expires_at);
+    await db
+      .prepare('UPDATE tournaments SET payload = ?, expires_at = ? WHERE id = ? AND expires_at = ?')
+      .bind(JSON.stringify(data), Math.max(Date.now() + TTL_MS, readExpiry + 1), id, readExpiry)
+      .run();
+  }
+  return { response: jsonError('Someone else is saving too — try again', 503) };
+}
+
+// Adds the rounds that come after the last one here. Everything that's already saved stays as it is.
+export function addNewRounds(data, rounds, scores) {
+  const first = data.rounds.length;
+  data.rounds.push(...rounds.slice(first));
+  data.scores.push(...scores.slice(first));
 }
 
 export async function loadPoll(db, id) {

@@ -15,6 +15,8 @@ A lightweight web app for running Americano- and Mexicano-format padel tournamen
 - Supports 4–20 players, 1–4 courts, with fair rest rotation
 - Share a live link — viewers see scores update without an account
 - Share an **admin code** (or one-tap admin link) so co-organisers can enter scores too; the creator can reset it to revoke access
+- **Score this match** on Android phones with [PadelKinetics](https://github.com/joashrajin/PadelKinetics): score a match point by point in the app, and the result comes back to the tournament to be confirmed
+- Several people can save at the same moment without undoing each other's scores
 - Scores and standings are kept for 7 days after the last update
 - Built for phones courtside: a scoreboard layout with big score fields, and dark mode that follows the device setting
 - Works with a keyboard and screen readers
@@ -36,6 +38,10 @@ The old `americano-padel.pages.dev` address is a Cloudflare Pages project that r
 npm install
 npm run build     # assembles dist/spacefast from public/ and spacefast/
 ```
+
+`npm test` checks the logic and the API against a stand-in for the database.
+
+The link with PadelKinetics is in `public/js/logic.js` (`scoreMatchLink`, `parseScoreHash`). The app has the other half in `AmericanoPadel.kt`, so change them together.
 
 Spacefast doesn't run functions locally (`sf dev` refuses them), so test API changes on a published version.
 

@@ -441,6 +441,8 @@ main:focus { outline: none; }
 .resting { font-size: 15px; color: var(--ink-2); }
 
 .match { margin-top: 14px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+.match-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.score-match { display: inline-flex; align-items: center; margin-right: 16px; font-size: 15px; text-decoration: none; }
 .court-name { padding: 10px 16px 2px; font-size: 14px; font-weight: 700; color: var(--ink-2); }
 .team-row { display: flex; align-items: center; gap: 12px; min-height: 66px; padding: 8px 12px 8px 16px; }
 .team-row + .team-row { border-top: 1px solid var(--line); }
