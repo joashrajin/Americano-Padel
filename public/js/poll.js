@@ -358,7 +358,7 @@ function renderPollView(app) {
     '<h2 class="card-title">' + (draft.existing ? 'Update your RSVP' : 'Are you in?') + '</h2>' +
     '<div class="field-stack">' +
     '<label class="field-label" for="rsvpName">Your name</label>' +
-    '<input class="input" id="rsvpName" placeholder="e.g. Joash" maxlength="30" value="' + esc(draft.name) + '" oninput="window.pollActions.setRsvpField(\'name\',this.value)">' +
+    '<input class="input" id="rsvpName" placeholder="e.g. Alex" maxlength="30" value="' + esc(draft.name) + '" oninput="window.pollActions.setRsvpField(\'name\',this.value)">' +
     '</div>' +
     '<div class="field-stack">' +
     '<span class="field-label">Availability</span>' +
