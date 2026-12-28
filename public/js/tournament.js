@@ -234,7 +234,7 @@ function renderSetup(app) {
     (state.showPasteDrawer
       ? '<div class="paste-drawer" style="margin-bottom:12px;margin-top:0">' +
         '<p class="hint" style="margin-top:0;margin-bottom:8px">Paste a WhatsApp list (numbered, bulleted, or comma-separated).</p>' +
-        '<textarea class="textarea" id="pastePlayersBox" placeholder="1. Joash ✅&#10;2. Sam&#10;3. Alex" oninput="state.pasteDraft=this.value">' + esc(state.pasteDraft) + '</textarea>' +
+        '<textarea class="textarea" id="pastePlayersBox" placeholder="1. Alex ✅&#10;2. Sam&#10;3. Ben" oninput="state.pasteDraft=this.value">' + esc(state.pasteDraft) + '</textarea>' +
         '<div class="btn-row" style="margin-top:8px">' +
         '<button type="button" class="btn btn-primary btn-sm" onclick="window.tActions.importPastedPlayers()">Add players</button>' +
         '</div></div>'
